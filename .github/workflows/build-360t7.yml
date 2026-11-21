@@ -1,0 +1,56 @@
+name: Build 360T7 512M ImmortalWrt-24.10 Stable
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 安装编译依赖
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential flex bison gawk libssl-dev libelf-dev uboot-tools git
+      - name: 拉取 hanwckf mt798x 24.10正式稳定分支（非Snapshot）
+        run: git clone -b openwrt-24.10 https://github.com/hanwckf/immortalwrt-mt798x.git
+      - name: 进入源码目录，配置feeds
+        working-directory: ./immortalwrt-mt798x
+        run: |
+          echo "src-git istore https://github.com/linkease/istore.git;main" >> feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+      - name: 拉取OpenClash到package目录（避开feed冲突）
+        working-directory: ./immortalwrt-mt798x/package
+        run: git clone https://github.com/vernesong/OpenClash.git
+      - name: 载入【512M改内存】360T7 108M分区配置
+        working-directory: ./immortalwrt-mt798x
+        run: cp defconfig/mt7981-360-t7-108M-512m.config .config
+      - name: 追加自定义插件配置
+        working-directory: ./immortalwrt-mt798x
+        run: cat >> .config <<EOF
+CONFIG_PACKAGE_luci-app-istorex=y
+CONFIG_PACKAGE_luci-app-openclash=y
+CONFIG_PACKAGE_luci-theme-argon=y
+CONFIG_PACKAGE_kmod-ipt-tproxy=y
+CONFIG_PACKAGE_bbr=y
+CONFIG_PACKAGE_zram-swap=y
+EOF
+      - name: 开始编译
+        working-directory: ./immortalwrt-mt798x
+        run: make -j$(nproc) V=s
+      - name: 全盘递归搜索factory.bin
+        working-directory: ./immortalwrt-mt798x
+        run: |
+          mkdir -p ./out_firmware
+          find ./ -type f -name "*360-t7*factory.bin" -exec cp {} ./out_firmware/ \;
+          FILE_CNT=$(ls ./out_firmware | wc -l)
+          echo "找到固件数量：$FILE_CNT"
+          ls -la ./out_firmware
+          if [ "$FILE_CNT" -eq 0 ];then
+            echo "::error:: 未找到factory底包，镜像体积超限或者打包失败！"
+            exit 1
+          fi
+      - name: 上传固件Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 360T7-512M-24.10-Stable-factory-iStore-OpenClash
+          path: ./immortalwrt-mt798x/out_firmware
+          retention-days: 7
