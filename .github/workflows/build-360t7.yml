@@ -25,7 +25,8 @@ jobs:
         run: cp defconfig/mt7981-360-t7-108M-512m.config .config
       - name: 追加自定义插件配置
         working-directory: ./immortalwrt-mt798x
-        run: cat >> .config <<EOF
+        run: |
+          cat >> .config <<'EOF'
 CONFIG_PACKAGE_luci-app-istorex=y
 CONFIG_PACKAGE_luci-app-openclash=y
 CONFIG_PACKAGE_luci-theme-argon=y
