@@ -26,14 +26,12 @@ jobs:
       - name: 追加自定义插件配置
         working-directory: ./immortalwrt-mt798x
         run: |
-          cat >> .config <<'EOF'
-CONFIG_PACKAGE_luci-app-istorex=y
-CONFIG_PACKAGE_luci-app-openclash=y
-CONFIG_PACKAGE_luci-theme-argon=y
-CONFIG_PACKAGE_kmod-ipt-tproxy=y
-CONFIG_PACKAGE_bbr=y
-CONFIG_PACKAGE_zram-swap=y
-EOF
+          echo "CONFIG_PACKAGE_luci-app-istorex=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-openclash=y" >> .config
+          echo "CONFIG_PACKAGE_luci-theme-argon=y" >> .config
+          echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y" >> .config
+          echo "CONFIG_PACKAGE_bbr=y" >> .config
+          echo "CONFIG_PACKAGE_zram-swap=y" >> .config
       - name: 开始编译
         working-directory: ./immortalwrt-mt798x
         run: make -j$(nproc) V=s
