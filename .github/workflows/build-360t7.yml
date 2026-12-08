@@ -1,23 +1,28 @@
-name: Build 360T7 512M factory.bin (B源 24.10-6.6 + OpenClash + QuickStart)
+name: Build 360T7 512M (ImmortalWrt 24.10.7 + OpenClash + QuickStart)
 
 on:
   workflow_dispatch:
+    inputs:
+      ubi_mib:
+        description: 'UBI 分区大小(MiB)'
+        required: false
+        default: '108'
   push:
     tags:
       - 'v*'
 
 env:
-  SRC_REPO: https://github.com/padavanonly/immortalwrt-mt798x-24.10
-  SRC_BRANCH: openwrt-24.10-6.6
+  SRC_REPO: https://github.com/immortalwrt/immortalwrt
+  SRC_REF: v24.10.7
   DEVICE: qihoo_360t7
-  UBI_MIB: 108
+  UBI_MIB: '108'
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: 释放磁盘空间
@@ -32,30 +37,29 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses-dev libssl-dev python3-dev python3-setuptools \
-            rsync swig unzip zlib1g-dev file wget time curl ca-certificates \
-            libelf-dev ecj fastjar java-propose-classpath
+            gettext git libncurses5-dev libssl-dev python3-setuptools rsync \
+            unzip zlib1g-dev file wget curl ca-certificates time swig
 
-      - name: 拉取 B 源（闭源 mt_wifi + HNAT + WARP）
+      - name: 拉取 ImmortalWrt v24.10.7
         run: |
-          git clone -b "$SRC_BRANCH" --single-branch --filter=blob:none "$SRC_REPO" openwrt
+          git clone --depth 1 -b "$SRC_REF" "$SRC_REPO" openwrt
           cd openwrt
           git log -1 --format='commit %H  %ci  %s'
-          ls target/linux/mediatek/dts/ | grep -i 360t7
+          grep -i KERNEL_PATCHVER target/linux/mediatek/Makefile
 
-      - name: 512M 内存 DTS 补丁
+      - name: 512M 内存 DTS 补丁（唯一要改的硬件补丁）
         run: |
           cd openwrt
           f=target/linux/mediatek/dts/mt7981b-qihoo-360t7.dts
+          test -f "$f" || { echo "::error::找不到 $f"; exit 1; }
           sed -i 's/0 0x40000000 0 0x10000000/0 0x40000000 0 0x20000000/' "$f"
-          grep -A1 'memory {' "$f" | head -3
-          grep -q '0 0x40000000 0 0x20000000' "$f" && echo "[ OK ] 内存节点已改为 0x20000000 (512M)"
+          grep -q '0 0x40000000 0 0x20000000' "$f" && echo "[ OK ] 内存 512M"
 
-      - name: 补 factory.bin 镜像定义（108M UBI）
+      - name: 补 factory.bin 定义（108M UBI）
         run: |
           cd openwrt
           python3 - "$DEVICE" "$UBI_MIB" <<'PY'
-          import sys, io
+          import sys
           dev, mib = sys.argv[1], int(sys.argv[2])
           p = "target/linux/mediatek/image/filogic.mk"
           lines = open(p, encoding="utf-8").read().split("\n")
@@ -66,9 +70,6 @@ jobs:
               print("[SKIP] 已有 factory.bin"); sys.exit(0)
           anchor = next(i for i in range(s + 1, e) if "IMAGE/sysupgrade" in lines[i])
           inject = []
-          if "UBINIZE_OPTS" not in body: inject.append("  UBINIZE_OPTS := -E 5")
-          if "KERNEL_IN_UBI" not in body: inject.append("  KERNEL_IN_UBI := 1")
-          if "UBOOTENV_IN_UBI" not in body: inject.append("  UBOOTENV_IN_UBI := 1")
           if "IMAGE_SIZE" not in body: inject.append(f"  IMAGE_SIZE := {mib * 1024}k")
           if "IMAGES +=" not in body: inject.append("  IMAGES += factory.bin")
           inject.append("  IMAGE/factory.bin := append-ubi | check-size $$(IMAGE_SIZE)")
@@ -78,92 +79,75 @@ jobs:
           blk = new[new.index(f"define Device/{dev}\n"):]
           blk = blk[:blk.index("\nendef")]
           print(blk)
-          for k in ("KERNEL_IN_UBI", "IMAGE_SIZE", "IMAGES += factory.bin", "IMAGE/factory.bin"):
+          for k in ("IMAGE_SIZE", "IMAGES += factory.bin", "IMAGE/factory.bin"):
               assert k in blk, k
           PY
 
-      - name: 取 B 源配套 defconfig
+      - name: 放入 OpenClash 源码
         run: |
-          cd openwrt
-          curl -fsSL --retry 3 \
-            https://raw.githubusercontent.com/happy-eagle/360t7-mtwifi-builder/main/defconfig/mt7981-ax3000.config \
-            -o .config
-          wc -l .config
+          git clone --depth 1 https://github.com/vernesong/OpenClash.git /tmp/oc
+          test -d /tmp/oc/luci-app-openclash || { echo "::error::OpenClash 目录结构变了"; exit 1; }
+          cp -r /tmp/oc/luci-app-openclash openwrt/package/luci-app-openclash
+          grep -m3 -n 'PKG_VERSION\|PKG_RELEASE' openwrt/package/luci-app-openclash/Makefile
 
-      - name: 只选中 360T7 + 裁剪用不上的包
+      - name: 加 feed（luci / packages / kenzo 即 koolcenter 包镜像）
         run: |
           cd openwrt
-          sed -i -E 's|^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_(.+)=y$|# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_\1 is not set|' .config
-          sed -i 's|^# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7 is not set$|CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y|' .config
-          grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config
-          for sym in wpad-openssl wpad-basic-mbedtls wpad-mbedtls hostapd hostapd-common kmod-usb-xhci-mtk; do
-            sed -i -E "s|^CONFIG_PACKAGE_${sym}=y$|# CONFIG_PACKAGE_${sym} is not set|" .config
-            grep -qE "^# CONFIG_PACKAGE_${sym} is not set$" .config || echo "# CONFIG_PACKAGE_${sym} is not set" >> .config
-          done
-
-      - name: 加 OpenClash（luci 源自带 0.47.156）
-        run: |
-          cd openwrt
-          test -f package/feeds/luci/luci-app-openclash/Makefile || \
-            test -f feeds/luci/applications/luci-app-openclash/Makefile
-          sed -i -E 's|^CONFIG_PACKAGE_dnsmasq=y$|# CONFIG_PACKAGE_dnsmasq is not set|' .config
-          cat >> .config <<'EOF'
-          CONFIG_PACKAGE_luci-app-openclash=y
-          CONFIG_PACKAGE_luci-compat=y
-          CONFIG_PACKAGE_dnsmasq-full=y
-          CONFIG_PACKAGE_kmod-tun=y
-          CONFIG_PACKAGE_kmod-inet-diag=y
-          CONFIG_PACKAGE_kmod-nft-tproxy=y
-          CONFIG_PACKAGE_ruby=y
-          CONFIG_PACKAGE_ruby-yaml=y
-          CONFIG_PACKAGE_ip-full=y
-          CONFIG_PACKAGE_unzip=y
-          CONFIG_PACKAGE_bash=y
-          CONFIG_PACKAGE_curl=y
-          CONFIG_PACKAGE_ca-bundle=y
-          EOF
-          sed -i 's/^[[:space:]]*//; s/[[:space:]]*$//' .config
-          sed -i '/^$/d' .config
-
-      - name: 加 QuickStart（kenzo 源，按 aarch64 出包）
-        run: |
-          cd openwrt
-          grep -q kenzo feeds.conf.default || \
-            echo "src-git kenzo https://github.com/kenzok8/openwrt-packages.git" >> feeds.conf.default
-          ./scripts/feeds update kenzo
-          ./scripts/feeds install quickstart luci-app-quickstart
-          sed -i 's/+smartmontools +smartd +smartmontools-drivedb +mdadm //' package/feeds/kenzo/quickstart/Makefile
-          cat >> .config <<'EOF'
-          CONFIG_PACKAGE_quickstart=y
-          CONFIG_PACKAGE_luci-app-quickstart=y
-          CONFIG_PACKAGE_luci-app-store=y
-          EOF
-          sed -i 's/^[[:space:]]*//; s/[[:space:]]*$//' .config
-          sed -i '/^$/d' .config
-
-      - name: feeds + defconfig
-        run: |
-          cd openwrt
+          grep -q 'kenzo' feeds.conf.default || \
+            echo 'src-git kenzo https://github.com/kenzok8/openwrt-packages.git' >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          ./scripts/feeds install quickstart luci-app-quickstart taskd luci-lib-taskd luci-lib-xterm luci-app-store || true
+          ls package/feeds/kenzo/ | grep -i 'quickstart\|taskd\|xterm\|store' || true
+
+      - name: QuickStart 适配 360T7（去掉硬盘相关依赖）
+        run: |
+          cd openwrt
+          for f in package/feeds/kenzo/quickstart/Makefile package/feeds/kenzo/luci-app-quickstart/Makefile; do
+            [ -f "$f" ] || continue
+            sed -i -E 's/\+smartmontools(-drivedb)?[[:space:]]*//g; s/\+smartd[[:space:]]*//g; s/\+mdadm[[:space:]]*//g; s/\+hdparm[[:space:]]*//g' "$f"
+            echo "--- $f"; grep -n 'DEPENDS' "$f" | head -3
+          done
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-quickstart-360t7 <<'EOF'
+          #!/bin/sh
+          for k in disk disk_status raid storage; do
+            uci -q set quickstart.$k.enabled='0'
+          done
+          uci -q set luci.main.lang='zh_cn'
+          uci -q commit quickstart 2>/dev/null
+          uci -q commit luci 2>/dev/null
+          exit 0
+          EOF
+          chmod 755 files/etc/uci-defaults/99-quickstart-360t7
+
+      - name: 应用 config（仓库里的 configs/360t7-512m.config）
+        run: |
+          cd openwrt
+          test -f ../configs/360t7-512m.config || { echo "::error::仓库缺 configs/360t7-512m.config"; exit 1; }
+          cp ../configs/360t7-512m.config .config
           make defconfig
+          grep -q '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y' .config || {
+            sed -i 's|^# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7.*|CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y|' .config
+            make defconfig
+          }
+          grep -c '=y' .config
 
       - name: 校验关键开关
         run: |
           cd openwrt
           fail=0
-          for s in kmod-mt_wifi kmod-mediatek_hnat; do
-            grep -q "^CONFIG_PACKAGE_${s}=y$" .config && echo "[ OK ] $s" || { echo "[FAIL] $s"; fail=1; }
-          done
-          for s in MTK_CHIP_MT7981 MTK_MT7981_NEW_FW MTK_WARP_V2; do
-            grep -q "^CONFIG_${s}=y$" .config && echo "[ OK ] $s" || { echo "[FAIL] $s"; fail=1; }
-          done
-          grep -q "^CONFIG_PACKAGE_kmod-mt7915e=y$" .config && { echo "[FAIL] 开源驱动被启用"; fail=1; } || echo "[ OK ] 无开源 mt7915e"
-          grep -q "^CONFIG_PACKAGE_luci-app-openclash=y$" .config && echo "[ OK ] OpenClash" || { echo "[FAIL] OpenClash"; fail=1; }
-          grep -q "^CONFIG_PACKAGE_quickstart=y$" .config && echo "[ OK ] quickstart" || { echo "[FAIL] quickstart"; fail=1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-quickstart=y$" .config && echo "[ OK ] luci-app-quickstart" || { echo "[FAIL] luci-app-quickstart"; fail=1; }
-          grep -q "^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y$" .config && echo "[ OK ] 设备 360T7" || { echo "[FAIL] 设备"; fail=1; }
-          [ "$fail" = 0 ] || exit 1
+          chk() { grep -q "^$1=y$" .config && echo "[ OK ] $1" || { echo "[FAIL] $1"; fail=1; }; }
+          chk CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7
+          chk CONFIG_PACKAGE_luci-app-openclash
+          chk CONFIG_PACKAGE_quickstart
+          chk CONFIG_PACKAGE_luci-app-quickstart
+          chk CONFIG_PACKAGE_taskd
+          chk CONFIG_PACKAGE_luci-lib-taskd
+          chk CONFIG_PACKAGE_luci-lib-xterm
+          chk CONFIG_PACKAGE_luci-app-store
+          chk CONFIG_PACKAGE_kmod-tun
+          [ "$fail" = 0 ] || { echo "::error::有开关没选中，先看上面 FAIL 行"; exit 1; }
 
       - name: 预装 mihomo 内核（aarch64 校验）
         run: |
@@ -179,19 +163,6 @@ jobs:
           [ "$magic" = "7f454c46" ] && [ "$mach" = "b700" ]
           cp /tmp/clash files/etc/openclash/core/clash_meta
           chmod 755 files/etc/openclash/core/clash_meta
-          ls -lh files/etc/openclash/core/
-
-      - name: 国家码改 US（构建期直接改 .dat，不开机重启 WiFi）
-        run: |
-          cd openwrt
-          SRC=package/mtk/drivers/wifi-profile/files/mt7981
-          DST=files/etc/wireless/mediatek
-          mkdir -p "$DST"
-          cp "$SRC"/mt7981.dbdc.b0.dat "$DST"/
-          cp "$SRC"/mt7981.dbdc.b1.dat "$DST"/
-          sed -i 's/^CountryCode=.*/CountryCode=US/' "$DST"/mt7981.dbdc.b0.dat "$DST"/mt7981.dbdc.b1.dat
-          grep -H '^CountryCode=' "$DST"/*.dat
-          grep -H '^TxPower=' "$DST"/*.dat
 
       - name: 下载源码包
         run: |
@@ -200,6 +171,7 @@ jobs:
 
       - name: 编译固件
         run: |
+          set -o pipefail
           cd openwrt
           make -j$(nproc) 2>&1 | tee build.log
 
@@ -209,22 +181,20 @@ jobs:
           d=openwrt/bin/targets/mediatek/filogic
           ls -lh "$d" || true
           f=$(ls "$d"/*qihoo_360t7*factory.bin 2>/dev/null | head -1)
-          [ -n "$f" ] || { echo "::error::没有 factory.bin"; exit 1; }
+          [ -n "$f" ] || { echo "::error::没有 factory.bin，看 build.log"; exit 1; }
           sz=$(stat -c%s "$f")
           echo "factory.bin = $((sz/1024/1024)) MB"
-          [ "$sz" -le 113246208 ] || { echo "::error::factory.bin 超过 108M UBI 分区"; exit 1; }
-          grep -o 'quickstart' "$d"/*.manifest | head -2 || echo "manifest 无 quickstart"
-          ls package/feeds/kenzo/quickstart >/dev/null && \
-            find bin/packages -name 'quickstart_*' -newer build.log -o -name 'quickstart_*' | head -3
+          [ "$sz" -le 113246208 ] || { echo "::error::超过 108M UBI 分区"; exit 1; }
+          grep -o 'quickstart\|openclash' "$d"/*.manifest | sort -u || true
 
       - name: 上传固件
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: 360t7-512m-factory-b-openclash-quickstart
+          name: 360t7-512m-factory-openclash-quickstart
           path: |
             openwrt/bin/targets/mediatek/filogic/*factory.bin
-            openwrt/bin/targets/mediatek/filogic/*sysupgrade.bin
+            openwrt/bin/targets/mediatek/filogic/*sysupgrade.itb
             openwrt/bin/targets/mediatek/filogic/*.manifest
             openwrt/bin/targets/mediatek/filogic/*.sha256
           if-no-files-found: error
@@ -237,4 +207,3 @@ jobs:
           name: build-log
           path: openwrt/build.log
           retention-days: 7
-#（注：内容由AI生成）
